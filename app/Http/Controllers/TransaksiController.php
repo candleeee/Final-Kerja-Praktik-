@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Http\Request;
 
 
+
 use Imagick;
 
 
@@ -103,7 +104,7 @@ class TransaksiController extends Controller
                 ->withInput();
         }
     }
-    
+
 
     public function index(Request $request)
     {
@@ -111,45 +112,45 @@ class TransaksiController extends Controller
         $role = $request->user()->role; // Adjust if your role comes from a relationship
         $isKasir = $role === 'kasir';
         $isSupervisor = $role === 'supervisor';
-    
+
         $query = Transaksi::withTrashed()
             ->with([
                 'produk' => fn($q) => $q->withTrashed(),
                 'supervisor'
             ])
              ->where('is_paid', true);
-    
+
         // Apply role-based filter
         if ($isKasir) {
             $query->where('id_supervisor', $request->user()->id);
         } elseif ($request->filled('id_supervisor') && $isSupervisor) {
             $query->where('id_supervisor', $request->id_supervisor);
         }
-    
+
         // === Apply filters if present ===
         if ($request->filled('id_supervisor')) {
             $query->where('id_supervisor', $request->id_supervisor);
         }
-    
+
         if ($request->filled('metode_pembayaran')) {
             $query->where('metode_pembayaran', $request->metode_pembayaran);
         }
-    
+
         if ($request->filled('tanggal_transaksi')) {
             $query->whereDate('tanggal_transaksi', $request->tanggal_transaksi);
         }
-    
+
         $transaksi = $query->get();
 
         // === Calculate totals ===
         $totalPenjualan = 0;
         $totalInsentif = 0;
-    
+
         foreach ($transaksi as $item) {
             $sales = \App\Models\RoleUsers::where('name', $item->nama_sales)->first();
             $item->sales_bertugas = $sales?->bertugas;
             $item->sales_tempat = $sales?->tempat_tugas;
-    
+
             if ($item->produk) {
                 $totalPenjualan += $item->produk->produk_harga_akhir;
                 $totalInsentif += $item->produk->produk_insentif;
@@ -158,29 +159,29 @@ class TransaksiController extends Controller
 
         $methods = ['Mandiri', 'BNI', 'Tunai', 'BCA'];
         $paymentSums = [];
-        
+
         // Handle listed methods
         foreach ($methods as $method) {
             $sumQuery = Transaksi::withTrashed()
                 ->where('metode_pembayaran', $method)
                 ->where('is_paid', true)
                 ->with(['produk' => fn($q) => $q->withTrashed()]);
-        
+
             if ($isKasir) {
                 $sumQuery->where('id_supervisor', $request->user()->id);
             } elseif ($request->filled('id_supervisor') && $isSupervisor) {
                 $sumQuery->where('id_supervisor', $request->id_supervisor);
             }
-            
+
             if ($request->filled('tanggal_transaksi')) {
                 $sumQuery->whereDate('tanggal_transaksi', $request->tanggal_transaksi);
             }
-        
+
             $paymentSums[$method] = $sumQuery
                 ->get()
                 ->sum(fn($t) => optional($t->produk)->produk_harga_akhir ?? 0);
         }
-        
+
         // Handle 'Others' (not in predefined methods or null)
         $othersQuery = Transaksi::withTrashed()
             ->where(function ($query) use ($methods) {
@@ -189,17 +190,17 @@ class TransaksiController extends Controller
             })
             ->where('is_paid', true)
             ->with(['produk' => fn($q) => $q->withTrashed()]);
-        
+
         if ($isKasir) {
             $othersQuery->where('id_supervisor', $request->user()->id);
         } elseif ($request->filled('id_supervisor') && $isSupervisor) {
             $othersQuery->where('id_supervisor', $request->id_supervisor);
         }
-        
+
         if ($request->filled('tanggal_transaksi')) {
             $othersQuery->whereDate('tanggal_transaksi', $request->tanggal_transaksi);
-        }   
-        
+        }
+
         $paymentSums['Others'] = $othersQuery
             ->get()
             ->sum(fn($t) => optional($t->produk)->produk_harga_akhir ?? 0);
@@ -207,11 +208,11 @@ class TransaksiController extends Controller
 
 
 
-    
+
         return view('supvis.RiwayatTransaksi', compact('transaksi', 'totalPenjualan', 'totalInsentif', 'paymentSums'));
     }
 
-    
+
     public function create()
     {
         $produks = Produk::with('merchandises')->get();
@@ -620,17 +621,17 @@ class TransaksiController extends Controller
                 'nomor_injeksi' => $request->nomor_injeksi,
                 'id_supervisor' => Auth::user()->id,
             ]);
-            
+
             $pdf = Pdf::loadView('supvis.kwitansi', ['formData' => $formData])->setPaper('A6', 'portrait'); // Set A6 paper size in portrait orientation;
 
             // Simpan output PDF (ke memory)
             $pdfContent = $pdf->output();
-    
+
             // Save PDF file to storage
             $storagePath = storage_path('app/public/kwitansi');
             $filePath = $storagePath . '/' . $formData['id_transaksi'] . '.pdf';
             file_put_contents($filePath, $pdfContent);
-            
+
             return redirect()->route('transaksi.approve')
             ->with('success', 'Transaksi berhasil dibayar');
         } catch (\Exception $e) {
@@ -718,28 +719,28 @@ class TransaksiController extends Controller
         return redirect()->route('transaksi.approve');
 
     }
-    
+
     public function forcedelete($id){
         $transaksi = Transaksi::withTrashed()->findOrFail($id);
-        
+
         $selectedProduk = Produk::withTrashed()->findOrFail($transaksi->jenis_paket);
         if ($selectedProduk) {
             $selectedProduk->increment('produk_stok', 1);
             $selectedProduk->decrement('produk_terjual', 1);
         }
-        
+
         // kalo di delete, stok masih error
         $selectedMerchandise = Merchandise::withTrashed()
             ->where('merch_nama', $transaksi->merchandise)
-            ->firstOrFail();        
+            ->firstOrFail();
         if ($selectedMerchandise) {
             $selectedMerchandise->increment('merch_stok', 1);
             $selectedMerchandise->decrement('merch_terambil', 1);
         }
-        
+
         $transaksi->forceDelete();
-        
-        
+
+
         return response()->json(['success' => true]);
     }
 
@@ -759,10 +760,45 @@ class TransaksiController extends Controller
         if($request->ajax()){
             return response()->json(array('transaksi'=>$transaksi));
             }
-            return route('transaksi.approve', compact('transaksi'));        
+            return route('transaksi.approve', compact('transaksi'));
     }
-
+    public function exportExcel()
+{
+    return Excel::download(new TransaksiExport, 'transaksi.xlsx');
 }
+
+
+public function exportPdf()
+{
+    $data = \DB::table('transaksis')
+        ->select([
+            'id',
+            'kasir',
+            'tempat_bertugas',
+            'tanggal',
+            'nama',
+            'telepon',
+            'no_injeksi',
+            'aktivasi_tanggal',
+            'jenis_paket',
+            'merchandise',
+            'harga',
+            'pembayaran'
+            // jangan pilih 'setor', 'bayar', 'aksi'
+        ])
+        ->get();
+
+    // ukuran A4 manual (595.28 x 841.89 point)
+    $customPaper = array(0, 0, 841.89, 595.28); // landscape
+
+    $pdf = \PDF::loadView('laporan.transaksi', compact('data'))
+              ->setPaper($customPaper, 'landscape');
+
+    return $pdf->stream('laporan-transaksi.pdf');
+}
+
+
+    }
 
 
 
